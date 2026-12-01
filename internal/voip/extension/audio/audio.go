@@ -29,6 +29,12 @@ type Audio struct {
 	jitter    *jitterBuffer
 	lastFrame []float32
 	concealed int
+
+	// Inbound tallies for the end-of-call summary (guarded by mu).
+	decodeErrors    int64
+	decodeEmpty     int64
+	framesConcealed int64
+	pcmOut          int64
 }
 
 func New(codec core.AudioCodec) *Audio {
@@ -139,7 +145,12 @@ func (a *Audio) handleInbound(pkt *media.RtpPacket) {
 	for _, fr := range frames {
 		if fr.present {
 			pcm, err := a.codec.Decode(fr.payload)
-			if err != nil || len(pcm) == 0 {
+			if err != nil {
+				a.decodeErrors++
+				continue
+			}
+			if len(pcm) == 0 {
+				a.decodeEmpty++
 				continue
 			}
 			a.lastFrame = pcm
@@ -150,6 +161,9 @@ func (a *Audio) handleInbound(pkt *media.RtpPacket) {
 		}
 	}
 	cb := a.onPeerPCM
+	if cb != nil {
+		a.pcmOut += int64(len(out))
+	}
 	a.mu.Unlock()
 	if cb != nil {
 		for _, pcm := range out {
@@ -173,8 +187,28 @@ func (a *Audio) concealLocked() []float32 {
 		}
 	}
 	a.concealed++
+	a.framesConcealed++
 	return pcm
 }
 
+// InboundAudioStats reports what happened to the peer's audio after the RTP
+// handler: the codec's frame tallies, the decode failures handleInbound skips,
+// the concealed frames and the frames handed to OnPeerPCM.
+func (a *Audio) InboundAudioStats() core.InboundAudioStats {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	st := core.InboundAudioStats{
+		DecodeErrors:    a.decodeErrors,
+		DecodeEmpty:     a.decodeEmpty,
+		FramesConcealed: a.framesConcealed,
+		PcmOut:          a.pcmOut,
+	}
+	if src, ok := a.codec.(core.DecodeStatsSource); ok {
+		st.DecodeStats = src.DecodeStats()
+	}
+	return st
+}
+
 var _ core.AudioSink = (*Audio)(nil)
+var _ core.InboundAudioStatsSource = (*Audio)(nil)
 var _ engine.Extension = (*Audio)(nil)

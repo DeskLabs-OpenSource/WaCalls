@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"wacalls/internal/voip/core"
+	"wacalls/internal/voip/engine"
 	"wacalls/internal/voip/media"
 	"wacalls/internal/voip/transport"
 	"wacalls/internal/voip/wanode"
@@ -321,7 +322,19 @@ func (m *CallManager) cleanupMedia() {
 		m.log.Warn("srtcp recv drops summary", args...)
 	}
 
+	// The inbound chain counters ride on the quality summary, every field always.
+	// The line also goes out when RTP arrived but SRTP was never keyed (no
+	// receiver stats, so no jitter/loss): otherwise rtp_drop_no_srtp is never read.
+	rtpIn := m.rtpIn.snapshotAndReset()
+	if qArgs == nil && rtpIn.In > 0 {
+		qArgs = []any{"call_id", callID, "codec", codec}
+	}
 	if qArgs != nil {
+		var audioIn core.InboundAudioStats
+		if src, ok := engine.Capability[core.InboundAudioStatsSource](m.extensions); ok {
+			audioIn = src.InboundAudioStats()
+		}
+		qArgs = append(qArgs, inboundSummaryArgs(rtpIn, audioIn)...)
 		m.log.Info("call quality summary", qArgs...)
 	}
 

@@ -91,6 +91,7 @@ func (s *Session) makeExtensions() []engine.Extension {
 }
 
 func (s *Session) wireCall(callID string, cm *call.CallManager) {
+	fwd := newPeerAudioForwarder(callID, s.getBridge)
 	cm.OnIncoming = func(c *call.CallInfo) {
 		raw, _ := types.ParseJID(c.PeerJid)
 		pj := resolvePeerJID(context.Background(), s.client, raw)
@@ -109,6 +110,7 @@ func (s *Session) wireCall(callID string, cm *call.CallManager) {
 	}
 	cm.OnStateChange = func(c *call.CallInfo) {
 		if c.IsEnded() {
+			fwd.logSummary(s.log)
 			s.mgr.tracer.EndCall(c.CallID, endResult(c), string(c.StateData.EndReason), endDuration(c))
 			s.removeCall(c.CallID)
 			s.mgr.broker.EndCall(c.CallID, string(c.StateData.EndReason))
@@ -140,15 +142,12 @@ func (s *Session) wireCall(callID string, cm *call.CallManager) {
 		s.mgr.broker.UpsertCall(rec)
 	}
 	cm.OnEnded = func(c *call.CallInfo) {
+		fwd.logSummary(s.log)
 		s.mgr.tracer.EndCall(c.CallID, endResult(c), string(c.StateData.EndReason), endDuration(c))
 		s.removeCall(c.CallID)
 		s.mgr.broker.EndCall(c.CallID, string(c.StateData.EndReason))
 	}
-	cm.OnPeerAudio = func(pcm16 []float32) {
-		if b := s.getBridge(callID); b != nil {
-			_ = b.WritePCM(pcm16)
-		}
-	}
+	cm.OnPeerAudio = fwd.forward
 	cm.OnQuality = func(callID string, q core.CallQuality) {
 		s.mgr.broker.EmitCallQuality(s.id, callID, q)
 	}

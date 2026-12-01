@@ -8,6 +8,8 @@ import (
 type fallbackCodec struct {
 	inner core.AudioCodec
 	opus  *Decoder
+	// framesOpus counts the frames routed to the stock Opus decoder.
+	framesOpus int64
 }
 
 // WithFallback routes inbound standard-Opus frames (first byte & 0xC0 == 0xC0,
@@ -24,9 +26,21 @@ func WithFallback(inner core.AudioCodec) core.AudioCodec {
 
 func (c *fallbackCodec) Decode(frame []byte) ([]float32, error) {
 	if len(frame) > 0 && mlow.IsStandardOpusFrame(frame[0]) {
+		c.framesOpus++
 		return c.opus.Decode(frame), nil
 	}
 	return c.inner.Decode(frame)
+}
+
+// DecodeStats passes through the inner codec's tallies and adds the frames that
+// went to the Opus fallback.
+func (c *fallbackCodec) DecodeStats() core.DecodeStats {
+	var st core.DecodeStats
+	if src, ok := c.inner.(core.DecodeStatsSource); ok {
+		st = src.DecodeStats()
+	}
+	st.FramesOpus += c.framesOpus
+	return st
 }
 
 func (c *fallbackCodec) Encode(pcm []float32) ([]byte, error) { return c.inner.Encode(pcm) }

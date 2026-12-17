@@ -10,6 +10,40 @@ type AudioCodec interface {
 	Close()
 }
 
+// DecodeStats tallies what an inbound codec did with each frame over a call.
+// Every silenced frame counts under exactly one reason.
+type DecodeStats struct {
+	FramesDecoded          int64
+	FramesOpus             int64
+	FramesSilencedInactive int64
+	FramesSilencedRate     int64
+	FramesSilencedDuration int64
+	FramesSilencedLowRate  int64
+	FramesSilencedStdOpus  int64
+	FramesSilencedEmpty    int64
+}
+
+// DecodeStatsSource is implemented by codecs that count their inbound frames.
+type DecodeStatsSource interface {
+	DecodeStats() DecodeStats
+}
+
+// InboundAudioStats is the inbound audio chain of one call after the RTP handler:
+// the codec tallies plus what the audio extension did with the decoded frames.
+type InboundAudioStats struct {
+	DecodeStats
+	DecodeErrors    int64
+	DecodeEmpty     int64
+	FramesConcealed int64
+	PcmOut          int64
+}
+
+// InboundAudioStatsSource is the capability the call manager reads, through
+// engine.Capability, to write the end-of-call summary.
+type InboundAudioStatsSource interface {
+	InboundAudioStats() InboundAudioStats
+}
+
 type AudioSink interface {
 	FeedPCM(pcm []float32)
 	OnPeerPCM(handler func(pcm []float32))

@@ -1,6 +1,7 @@
 package session
 
 import (
+	"errors"
 	"log/slog"
 	"sync/atomic"
 
@@ -74,12 +75,19 @@ func NewBridge(api *webrtc.API, offerSDP string, log *slog.Logger) (*Bridge, str
 	return br, pc.LocalDescription().SDP, nil
 }
 
+// errNoChannel reports PCM that WritePCM could not send because the browser has
+// not opened the "pcm" data channel.
+var errNoChannel = errors.New("bridge: pcm data channel not open")
+
 // WritePCM sends 16 kHz mono float32 PCM to the browser as Int16 LE over the data
-// channel. It is a no-op until the channel is open.
+// channel. Until the channel is open it sends nothing and returns errNoChannel.
 func (b *Bridge) WritePCM(pcm []float32) error {
-	dc := b.dc.Load()
-	if dc == nil || len(pcm) == 0 {
+	if len(pcm) == 0 {
 		return nil
+	}
+	dc := b.dc.Load()
+	if dc == nil {
+		return errNoChannel
 	}
 	return dc.Send(media.PCMFloat32ToInt16LE(pcm))
 }

@@ -191,12 +191,21 @@ func (m *CallManager) onRelayData(data []byte) {
 	obs := m.observer
 	recvStats := m.recvStats
 	m.mu.Unlock()
+	m.rtpIn.in.Add(1)
 
 	m.extMu.Lock()
 	skip := m.declaredSelf[ssrc]
 	handler := m.rtpHandlers[pt]
 	m.extMu.Unlock()
-	if skip || srtp == nil || handler == nil {
+	switch {
+	case skip:
+		m.rtpIn.dropDeclaredSelf.Add(1)
+		return
+	case handler == nil:
+		m.rtpIn.noteUnhandled(pt)
+		return
+	case srtp == nil:
+		m.rtpIn.dropNoSrtp.Add(1)
 		return
 	}
 
@@ -216,6 +225,7 @@ func (m *CallManager) onRelayData(data []byte) {
 		return
 	}
 	if len(pkt.Payload) == 0 {
+		m.rtpIn.dropEmpty.Add(1)
 		return
 	}
 	// Subscription bootstrap only after the packet authenticated: RTP-shaped bytes
@@ -235,6 +245,7 @@ func (m *CallManager) onRelayData(data []byte) {
 	if recvStats != nil {
 		recvStats.NoteRTP(pkt.Header.SequenceNumber, pkt.Header.Timestamp, uint64(time.Now().UnixMilli()))
 	}
+	m.rtpIn.accepted.Add(1)
 	handler(pkt)
 }
 

@@ -40,5 +40,14 @@ func (c *codec) Close() {
 	c.inner.Close()
 }
 
+// DecodeStats passes through the inner codec's inbound frame tallies: decode
+// stays on inner, so the end-of-call summary must read them from there.
+func (c *codec) DecodeStats() core.DecodeStats {
+	if src, ok := c.inner.(core.DecodeStatsSource); ok {
+		return src.DecodeStats()
+	}
+	return core.DecodeStats{}
+}
+
 // Available reports whether the native encoder is compiled in.
 func Available() bool { return true }

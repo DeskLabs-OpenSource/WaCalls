@@ -38,6 +38,28 @@ type MlowDecoder struct {
 	lastWasRed    bool
 	lastRedBlocks int
 	lastMainToc   byte
+
+	// Per-decoder tallies of what each frame became, read by SilenceStats for the
+	// end-of-call summary. Counting only, never a per-frame log.
+	stats SilenceStats
+}
+
+// SilenceStats counts what decodeFrame did with each frame: decoded as active
+// audio, or replaced by silence for exactly one reason (the first that matched,
+// in the order std_opus, inactive, rate, low_rate, duration), or empty.
+type SilenceStats struct {
+	Decoded          int64
+	SilencedStdOpus  int64
+	SilencedInactive int64
+	SilencedRate     int64
+	SilencedLowRate  int64
+	SilencedDuration int64
+	SilencedEmpty    int64
+}
+
+// SilenceStats returns the frame tallies since the decoder was created.
+func (d *MlowDecoder) SilenceStats() SilenceStats {
+	return d.stats
 }
 
 // LastDecodeStats returns diagnostics for the most recent decode: the active body
@@ -70,6 +92,7 @@ func (d *MlowDecoder) Decode(payload []byte) []float32 {
 	// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/ed12f359a086b28e807ba236f0977af1000859fe/wacore/src/voip/mlow/decoder.rs#L54-L72
 	if len(payload) == 0 {
 		d.log.Trace().Msg("decode: empty payload, emitting silence")
+		d.stats.SilencedEmpty++
 		return make([]float32, opusFrameSamps)
 	}
 	d.lastWasRed = false
@@ -140,6 +163,7 @@ func (d *MlowDecoder) decodeFrame(frame []byte) []float32 {
 	// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/ed12f359a086b28e807ba236f0977af1000859fe/wacore/src/voip/mlow/decoder.rs#L74-L99
 	if len(frame) == 0 {
 		d.log.Trace().Msg("decode frame: empty, emitting silence")
+		d.stats.SilencedEmpty++
 		return make([]float32, opusFrameSamps)
 	}
 	toc := ParseSmplTOC(frame[0], d.log)
@@ -166,9 +190,23 @@ func (d *MlowDecoder) decodeFrame(frame []byte) []float32 {
 		d.log.Debug().Uint8("toc_byte", frame[0]).Bool("std_opus", toc.StdOpus).Bool("sid", toc.SID).
 			Bool("active", toc.Active).Int("frame_ms", toc.FrameMs).Int("sample_rate", toc.SampleRate).
 			Bool("low_rate", toc.Flag2).Msg("decode frame: off operating point or inactive, emitting silence")
+		switch {
+		case toc.StdOpus:
+			d.stats.SilencedStdOpus++
+		case !toc.Active:
+			d.stats.SilencedInactive++
+		case toc.SampleRate != 16000:
+			d.stats.SilencedRate++
+		case toc.Flag2:
+			d.stats.SilencedLowRate++
+		default:
+			d.stats.SilencedDuration++
+		}
 		return make([]float32, outLen)
 	}
-	return d.decodeActiveFrame(frame)
+	out := d.decodeActiveFrame(frame)
+	d.stats.Decoded++
+	return out
 }
 
 // internalGroupSize is the base number of 20 ms internal frames (60 ms).

@@ -50,6 +50,7 @@ type CallManager struct {
 	lastMediaRecv atomic.Int64
 	lastRedialAt  time.Time
 	srtpDrops     srtpDropTally
+	rtpIn         rtpInboundTally
 
 	sendSrtcp      *media.SrtcpContext
 	recvSrtcp      *media.SrtcpContext

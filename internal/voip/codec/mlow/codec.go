@@ -26,6 +26,21 @@ func (c *mlowCodec) Decode(frame []byte) ([]float32, error) {
 	return c.dec.Decode(frame), nil
 }
 
+// DecodeStats reports the decoder's frame tallies. FramesOpus stays 0 here: the
+// Opus fallback wrapper counts those.
+func (c *mlowCodec) DecodeStats() core.DecodeStats {
+	st := c.dec.SilenceStats()
+	return core.DecodeStats{
+		FramesDecoded:          st.Decoded,
+		FramesSilencedInactive: st.SilencedInactive,
+		FramesSilencedRate:     st.SilencedRate,
+		FramesSilencedDuration: st.SilencedDuration,
+		FramesSilencedLowRate:  st.SilencedLowRate,
+		FramesSilencedStdOpus:  st.SilencedStdOpus,
+		FramesSilencedEmpty:    st.SilencedEmpty,
+	}
+}
+
 func (c *mlowCodec) FrameSize() int  { return mlowFrameSize }
 func (c *mlowCodec) SampleRate() int { return mlowSampleRate }
 func (c *mlowCodec) Close()          {}

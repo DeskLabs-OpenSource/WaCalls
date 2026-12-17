@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"log/slog"
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -186,4 +187,73 @@ func TestQualitySummaryWithoutRTPWritesEveryFieldAtZero(t *testing.T) {
 	rig := newSummaryRig(t, core.PayloadTypeWhatsAppOpus)
 	got := rig.endAndReadSummary(t)
 	assertCounters(t, got, nil)
+}
+
+// activeFrames encodes n 60 ms frames of a tone with the pure-Go MLow encoder:
+// active 16 kHz frames, the ones the decoder turns into audio.
+func activeFrames(t *testing.T, n int) [][]byte {
+	t.Helper()
+	enc, err := mlow.NewMLowCodec(mlow.DefaultCodecOptions)
+	if err != nil {
+		t.Fatalf("codec: %v", err)
+	}
+	defer enc.Close()
+	pcm := make([]float32, 960)
+	frames := make([][]byte, 0, n)
+	for f := range n {
+		for i := range pcm {
+			pcm[i] = float32(0.5 * math.Sin(2*math.Pi*440*float64(f*960+i)/16000))
+		}
+		frame, err := enc.Encode(pcm)
+		if err != nil {
+			t.Fatalf("Encode: %v", err)
+		}
+		frames = append(frames, frame)
+	}
+	return frames
+}
+
+// The healthy chain: active frames are decoded as audio and leave the extension
+// as PCM, every frame, with no silence reason counted.
+func TestQualitySummaryCountsDecodedActiveFrames(t *testing.T) {
+	const n = 5
+	rig := newSummaryRig(t, core.PayloadTypeWhatsAppOpus)
+	for _, frame := range activeFrames(t, n) {
+		rig.sendFrames(t, 1, frame)
+	}
+	got := rig.endAndReadSummary(t)
+	assertCounters(t, got, map[string]float64{
+		"rtp_in": n, "rtp_accepted": n, "frames_decoded": n, "pcm_out": n,
+	})
+}
+
+// No log per frame or per packet: a call writes the same number of lines at
+// Info and above whether it carried 2 or 60 rounds of frames. The default slog
+// logger goes to the same sink, as cmd/server does, so a log anywhere in the
+// chain shows up here.
+func TestCallInfoLinesDoNotGrowWithFrames(t *testing.T) {
+	infoLines := func(rounds int) int {
+		rig := newSummaryRig(t, core.PayloadTypeWhatsAppOpus)
+		prev := slog.Default()
+		slog.SetDefault(slog.New(slog.NewJSONHandler(rig.logs, &slog.HandlerOptions{Level: slog.LevelInfo})))
+		defer slog.SetDefault(prev)
+
+		active := activeFrames(t, rounds)
+		for r := range rounds {
+			rig.sendFrames(t, 1, active[r])                         // decoded
+			rig.sendFrames(t, 1, []byte{0x70, 1, 2, 3, 4, 5, 6, 7}) // silenced: rate
+			rig.sendFrames(t, 1, []byte{0x90, 1, 2, 3})             // silenced: inactive
+		}
+		got := rig.endAndReadSummary(t)
+		assertCounters(t, got, map[string]float64{
+			"rtp_in": 3 * float64(rounds), "rtp_accepted": 3 * float64(rounds),
+			"frames_decoded": float64(rounds), "frames_silenced_rate": float64(rounds),
+			"frames_silenced_inactive": float64(rounds), "pcm_out": 3 * float64(rounds),
+		})
+		return len(strings.Split(strings.TrimSpace(rig.logs.String()), "\n"))
+	}
+	few, many := infoLines(2), infoLines(60)
+	if few != many {
+		t.Fatalf("Info lines grow with the frames: %d lines for 2 rounds, %d for 60", few, many)
+	}
 }
